@@ -1,0 +1,250 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TC Strainverwaltung</title>
+<style>
+*{box-sizing:border-box}
+body{font-family:system-ui,sans-serif;margin:0;padding:12px;background:#f2f3f5;color:#1d2330;max-width:760px;margin:0 auto}
+h1{font-size:1.3rem;margin:4px 0 12px}
+h2{font-size:1.05rem;margin:0 0 10px}
+section{background:#fff;border:1px solid #d5d9e0;border-radius:8px;padding:14px;margin-bottom:12px}
+label.f{display:block;font-size:.85rem;color:#4a5568;margin-bottom:10px}
+input,select{display:block;width:100%;padding:10px;font-size:1rem;border:1px solid #b9c0cc;border-radius:6px;background:#fff;margin-top:4px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+button{padding:10px 14px;font-size:1rem;border:0;border-radius:6px;background:#2b5d9b;color:#fff;cursor:pointer}
+button.s{background:#e3e7ee;color:#1d2330}
+button.d{background:#b3372f}
+.bar{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
+.row{display:flex;gap:10px;align-items:center;padding:8px 4px;border-top:1px solid #e6e9ef;font-size:.95rem}
+.row input{width:22px;height:22px;margin:0;flex:none}
+#msg{min-height:1.3em;margin:6px 0 0;font-size:.9rem}
+#msg.ok{color:#2b5d9b}
+#msg.err{color:#b3372f}
+#vorschau{max-width:100%;border:1px solid #d5d9e0;margin-top:12px;display:none}
+.liste{max-height:420px;overflow:auto}
+</style>
+</head>
+<body>
+<h1>TC Strainverwaltung</h1>
+
+<section>
+<h2>Cut anlegen</h2>
+<form id="neu">
+<label class="f">Strain
+<input id="strain" list="strains" autocomplete="off" maxlength="40" required></label>
+<datalist id="strains"></datalist>
+<div class="grid">
+<label class="f">Kürzel<input id="kuerzel" required maxlength="10"></label>
+<label class="f">Mutterpflanze<input id="mutter" maxlength="30"></label>
+<label class="f">Medium
+<input id="medium" list="medien" autocomplete="off" maxlength="30"></label>
+<datalist id="medien"></datalist>
+<label class="f">Datum der Entnahme<input id="datum" type="date" required></label>
+<label class="f">Anzahl (1 bis 50)<input id="anzahl" type="number" min="1" max="50" value="1" required></label>
+</div>
+<button type="submit">Anlegen</button>
+</form>
+<div id="msg"></div>
+</section>
+
+<section>
+<h2>Cuts <span id="zaehler"></span></h2>
+<div class="bar">
+<button class="s" id="alle" type="button">Alle wählen</button>
+<button class="s" id="keine" type="button">Keine wählen</button>
+<button class="d" id="loesch" type="button">Löschen</button>
+</div>
+<div class="liste" id="liste"></div>
+</section>
+
+<section>
+<h2>Etikett und Druck</h2>
+<div class="grid">
+<label class="f">Voreinstellung
+<select id="preset">
+<option value="50x30">50 x 30 mm</option>
+<option value="40x25">40 x 25 mm</option>
+<option value="35x20">35 x 20 mm</option>
+<option value="eigen">Eigene Größe</option>
+</select></label>
+<label class="f">Drucker<select id="printer"></select></label>
+<label class="f">Breite (mm)<input id="w" type="number" min="10" max="200" step="0.5"></label>
+<label class="f">Höhe (mm)<input id="h" type="number" min="10" max="280" step="0.5"></label>
+</div>
+<div class="grid">
+<label class="f">Ausrichtung
+<select id="orient">
+<option value="quer">Quer</option>
+<option value="hoch">Hoch</option>
+</select></label>
+<label class="f">Ausgabe
+<select id="layout">
+<option value="single">Ein Etikett pro Seite (Standard)</option>
+<option value="sheet">A4-Bogen (optional)</option>
+</select></label>
+</div>
+<div class="bar">
+<button type="button" id="bvor">Vorschau</button>
+<button type="button" id="bpng">PNG laden</button>
+<button type="button" id="bpdf">PDF laden</button>
+</div>
+<div id="seiten"></div>
+<img id="vorschau" alt="Vorschau">
+</section>
+
+<script>
+const $ = id => document.getElementById(id);
+const PRESETS = {"50x30": [50, 30], "40x25": [40, 25], "35x20": [35, 20]};
+let cuts = [], strains = [], medien = [], sel = new Set(), loeschBereit = false, vorUrl = null;
+
+function msg(t, err) { const m = $('msg'); m.textContent = t; m.className = err ? 'err' : 'ok'; }
+
+async function api(url, body) {
+  const r = await fetch(url, body === undefined ? {} : {
+    method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+  if (!r.ok) {
+    let t = 'Fehler';
+    try { const j = await r.json(); t = typeof j.detail === 'string' ? j.detail : 'Eingabe ungültig'; } catch (e) {}
+    throw new Error(t);
+  }
+  return r;
+}
+
+function deDatum(s) { const p = s.split('-'); return p.length === 3 ? p[2] + '.' + p[1] + '.' + p[0] : s; }
+
+function render() {
+  const dl = $('strains'); dl.innerHTML = '';
+  strains.forEach(s => { const o = document.createElement('option'); o.value = s.strain; dl.appendChild(o); });
+  const ml = $('medien'); ml.innerHTML = '';
+  medien.forEach(m => { const o = document.createElement('option'); o.value = m; ml.appendChild(o); });
+  const l = $('liste'); l.innerHTML = '';
+  if (!cuts.length) l.textContent = 'Noch keine Cuts.';
+  cuts.forEach(c => {
+    const row = document.createElement('label'); row.className = 'row';
+    const cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = sel.has(c.id);
+    cb.onchange = () => { cb.checked ? sel.add(c.id) : sel.delete(c.id); zaehler(); };
+    const t = document.createElement('span');
+    const b = document.createElement('b'); b.textContent = c.nummer;
+    t.append(b, ' ' + c.strain + ' · ' + c.mutter + ' · ' + deDatum(c.datum) + ' · ' + c.medium);
+    row.append(cb, t); l.appendChild(row);
+  });
+  zaehler();
+}
+
+function zaehler() { $('zaehler').textContent = '(' + sel.size + ' von ' + cuts.length + ' gewählt)'; }
+
+async function ladeDaten() {
+  cuts = await (await api('api/cuts')).json();
+  strains = await (await api('api/strains')).json();
+  medien = await (await api('api/medien')).json();
+  const ids = new Set(cuts.map(c => c.id));
+  sel = new Set([...sel].filter(i => ids.has(i)));
+  render();
+}
+
+$('strain').addEventListener('change', () => {
+  const s = strains.find(x => x.strain.toLowerCase() === $('strain').value.trim().toLowerCase());
+  if (s) { $('kuerzel').value = s.kuerzel; if (!$('mutter').value) $('mutter').value = s.mutter === '-' ? '' : s.mutter;
+    if (!$('medium').value) $('medium').value = s.medium === '-' ? '' : s.medium; }
+});
+
+$('neu').addEventListener('submit', async e => {
+  e.preventDefault();
+  try {
+    const r = await (await api('api/cuts', {
+      strain: $('strain').value, kuerzel: $('kuerzel').value, mutter: $('mutter').value, medium: $('medium').value,
+      datum: $('datum').value, anzahl: parseInt($('anzahl').value, 10)})).json();
+    r.ids.forEach(i => sel.add(i));
+    await ladeDaten();
+    msg(r.ids.length + ' Cut(s) angelegt und gewählt.');
+  } catch (err) { msg(err.message, true); }
+});
+
+$('alle').onclick = () => { cuts.forEach(c => sel.add(c.id)); render(); };
+$('keine').onclick = () => { sel.clear(); render(); };
+
+$('loesch').onclick = async () => {
+  const b = $('loesch');
+  if (!sel.size) { msg('Nichts gewählt.', true); return; }
+  if (!loeschBereit) {
+    loeschBereit = true; b.textContent = 'Wirklich ' + sel.size + ' löschen?';
+    setTimeout(() => { loeschBereit = false; b.textContent = 'Löschen'; }, 4000);
+    return;
+  }
+  loeschBereit = false; b.textContent = 'Löschen';
+  try { await api('api/loeschen', {ids: [...sel]}); sel.clear(); await ladeDaten(); msg('Gelöscht.'); }
+  catch (err) { msg(err.message, true); }
+};
+
+function setzePreset() {
+  const k = $('w').value + 'x' + $('h').value;
+  $('preset').value = PRESETS[k] ? k : 'eigen';
+}
+$('preset').onchange = () => {
+  const p = PRESETS[$('preset').value];
+  if (p) { $('w').value = p[0]; $('h').value = p[1]; }
+  speichern();
+};
+['w', 'h'].forEach(i => $(i).addEventListener('change', () => { setzePreset(); speichern(); }));
+['printer', 'layout', 'orient'].forEach(i => $(i).addEventListener('change', speichern));
+
+async function speichern() {
+  try {
+    await api('api/einstellungen', {w: parseFloat($('w').value), h: parseFloat($('h').value),
+      printer: $('printer').value, layout: $('layout').value, orient: $('orient').value});
+  } catch (err) { msg(err.message, true); }
+}
+
+async function ladeEinst() {
+  const s = await (await api('api/einstellungen')).json();
+  $('w').value = s.w; $('h').value = s.h; $('layout').value = s.layout; $('orient').value = s.orient;
+  const p = $('printer'); p.innerHTML = '';
+  s.drucker.forEach(d => { const o = document.createElement('option'); o.value = d.id; o.textContent = d.name; p.appendChild(o); });
+  p.value = s.printer; setzePreset();
+}
+
+function warnung(r) {
+  const n = parseInt(r.headers.get('X-Warnung') || '0', 10);
+  if (n > 0) msg(n + ' Etikett(en): Text passt nicht lesbar auf diese Größe. Größeres Etikett wählen oder Angaben kürzen.', true);
+  return n > 0;
+}
+
+function body(format) {
+  return {ids: [...sel], w: parseFloat($('w').value), h: parseFloat($('h').value),
+          layout: $('layout').value, orient: $('orient').value, format: format};
+}
+
+$('bvor').onclick = async () => {
+  try {
+    const r = await api('api/vorschau', body('png'));
+    const b = await r.blob();
+    if (vorUrl) URL.revokeObjectURL(vorUrl);
+    vorUrl = URL.createObjectURL(b);
+    $('vorschau').src = vorUrl; $('vorschau').style.display = 'block';
+    $('seiten').textContent = 'Seiten gesamt: ' + r.headers.get('X-Seiten');
+    warnung(r); if (r.headers.get('X-Warnung') === '0') msg('');
+  } catch (err) { msg(err.message, true); }
+};
+
+async function herunterladen(format) {
+  try {
+    const r = await api('api/druck', body(format));
+    const b = await r.blob();
+    const m = (r.headers.get('Content-Disposition') || '').match(/filename="?([^"]+)"?/);
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(b); a.download = m ? m[1] : 'etiketten';
+    document.body.appendChild(a); a.click(); a.remove();
+    if (!warnung(r)) msg('Datei erzeugt.');
+  } catch (err) { msg(err.message, true); }
+}
+$('bpng').onclick = () => herunterladen('png');
+$('bpdf').onclick = () => herunterladen('pdf');
+
+const t = new Date();
+$('datum').value = t.getFullYear() + '-' + String(t.getMonth() + 1).padStart(2, '0') + '-' + String(t.getDate()).padStart(2, '0');
+ladeEinst().then(ladeDaten).catch(e => msg(e.message, true));
+</script>
+</body>
+</html>
